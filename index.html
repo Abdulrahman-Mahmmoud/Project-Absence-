@@ -4,6 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>نظام الحضور</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0d1014">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="الحضور">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Aref+Ruqaa:wght@400;700&family=Cairo:wght@400;600;800&display=swap" rel="stylesheet">
@@ -30,6 +39,7 @@
   .ok { color: var(--ok); }
   .bad { color: var(--bad); }
   .count { font-size: 2.4rem; font-weight: 800; color: var(--accent); }
+  .numbig { font-size: 2.6rem; font-weight: 800; letter-spacing: 8px; color: var(--accent); font-variant-numeric: tabular-nums; }
   .timer { color: var(--accent); font-variant-numeric: tabular-nums; font-weight: 600; }
   .grid-c { display: grid; gap: 12px; justify-items: center; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; }
@@ -54,13 +64,13 @@
   table { width: 100%; border-collapse: collapse; font-size: .92rem; }
   th, td { padding: 9px 6px; border-bottom: 1px solid var(--line); text-align: right; }
   th { color: var(--muted); font-weight: 600; }
+  .tag { color: var(--muted); font-size: .8rem; }
   .scroll { overflow-x: auto; width: 100%; }
   .empty { color: var(--muted); padding: 14px 0; }
   .btnlink { display: block; width: 100%; padding: 14px; border-radius: 12px; background: var(--accent); color: var(--accent-ink); font-weight: 700; text-decoration: none; text-align: center; }
 
   /* منطقة الطباعة (PDF) مخفية على الشاشة */
   #printArea { display: none; }
-
   @media print {
     body * { visibility: hidden; }
     #printArea, #printArea * { visibility: visible; }
@@ -93,7 +103,7 @@ const FIREBASE_CONFIG = {
 const DOCTOR_PIN = "1234";     // غيّر الرقم ده
 const DEFAULT_RADIUS = 300;    // متر
 const DEFAULT_MINUTES = 10;    // مدة الرابط بالدقايق
-const CODE_SECONDS = 10;       // الكيو آر بيتغير كل 10 ثواني
+const CODE_SECONDS = 10;       // الكيو آر والكود الرقمي بيتغيروا كل 10 ثواني
 
 /* ============================================================ */
 
@@ -136,7 +146,7 @@ function getPosition() {
   // أول محاولة بدقة عالية، ولو فشلت (غير الرفض) نجرب بدقة أقل
   return ask({ enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
     .catch(err => {
-      if (err.code === 1) throw err; // الإذن متقفل
+      if (err.code === 1) throw err;
       return ask({ enableHighAccuracy: false, timeout: 20000, maximumAge: 60000 });
     });
 }
@@ -147,26 +157,32 @@ function randomCode() {
   return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 }
 
+// كود رقمي من 4 أرقام
+function randomDigits() {
+  const b = new Uint32Array(1);
+  crypto.getRandomValues(b);
+  return String(1000 + (b[0] % 9000));
+}
+
 function fmt(ms) {
   const total = Math.max(0, Math.floor(ms / 1000));
   return String(Math.floor(total / 60)).padStart(2, '0') + ':' + String(total % 60).padStart(2, '0');
 }
 
-// تنظيف الاسم: مسافات زيادة تتشال، ومفيش / عشان اسم المستند
+// تنظيف الاسم: مسافات زيادة تتشال
 function cleanName(n) {
   return n.replace(/\s+/g, ' ').trim();
 }
 
 // مفتاح الاسم للتحقق من التكرار: بيوحّد الهمزات والتاء المربوطة والياء والتشكيل
-// عشان "أحمد" و"احمد" و"أحمد  " يتعتبروا نفس الاسم
 function nameKey(n) {
   return n
-    .replace(/[\u064B-\u065F\u0670]/g, '')   // التشكيل
-    .replace(/\u0640/g, '')                  // التطويل ـ
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/\u0640/g, '')
     .replace(/[إأآ]/g, 'ا')
     .replace(/ى/g, 'ي')
     .replace(/ة/g, 'ه')
-    .replace(/[^\u0621-\u064Aa-zA-Z\s]/g, '') // أي حاجة مش حروف
+    .replace(/[^\u0621-\u064Aa-zA-Z\s]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
@@ -182,7 +198,6 @@ function showMsg(icon, text, cls = '') {
 }
 
 /* ================= المتصفحات الداخلية (واتساب، فيسبوك...) ================= */
-// المتصفحات دي بتمنع الموقع أحيانًا، فبنوجّه الطالب يفتح الرابط في المتصفح العادي
 function isInAppBrowser() {
   return /FBAN|FBAV|Instagram|WhatsApp|Telegram|Line\/|Snapchat|MicroMessenger/i.test(navigator.userAgent);
 }
@@ -205,9 +220,40 @@ function showInAppScreen() {
   });
 }
 
+/* ================= شاشة كود الدكتور (لمن عنده مشكلة في الإذن) ================= */
+function codeScreen(ref) {
+  return new Promise(resolve => {
+    app.innerHTML = `
+      <section class="card center">
+        <div class="big">🔢</div>
+        <h1>اكتب كود الدكتور</h1>
+        <p class="sub">اكتب الكود اللي على شاشة الدكتور (4 أرقام) عشان تسجل من غير موقع</p>
+        <input id="numCode" inputmode="numeric" maxlength="4" placeholder="0000" autocomplete="off">
+        <button id="checkCode">تأكيد الكود</button>
+        <p id="codeErr" class="bad"></p>
+        <button id="backLoc" class="ghost">رجوع للموقع</button>
+      </section>`;
+
+    $('checkCode').onclick = async () => {
+      const v = $('numCode').value.trim();
+      $('codeErr').textContent = '';
+      try {
+        const snap = await ref.get();
+        const d = snap.data() || {};
+        if (d.numOn && v && (v === d.numCode || v === d.numPrev)) return resolve({ noLoc: true });
+        $('codeErr').textContent = 'الكود مش صح أو انتهى. اطلب الكود الحالي من الدكتور';
+      } catch (e) {
+        $('codeErr').textContent = 'مش قادرين نتحقق من الكود، جرب تاني';
+      }
+    };
+
+    $('backLoc').onclick = () => location.reload();
+  });
+}
+
 /* ================= شاشة إذن الموقع (للطالب) ================= */
-// بترجع الموقع لو الطالب جوه المعهد، وبترجع null لو بره
-function askLocation(s) {
+// بترجع {pos} لو جوه المعهد، أو {noLoc:true} لو دخل بالكود، أو null لو بره
+function askLocation(s, ref) {
   return new Promise(resolve => {
     app.innerHTML = `
       <section class="card center">
@@ -217,6 +263,28 @@ function askLocation(s) {
         <button id="allowLoc">السماح بالموقع</button>
         <p id="locErr" class="sub"></p>
       </section>`;
+
+    const DENIED_MSG = 'المتصفح مانع الموقع لهذا الرابط. اضغط 🔒 أو ⓘ جنب العنوان فوق ← الأذونات ← الموقع ← سماح، وبعدين ارجع واضغط الزرار. لو مش لاقي الخيار، افتح الرابط في نافذة تصفح خفي';
+
+    // رسالة خطوات واضحة لو الإذن متقفل
+    const showDeniedSteps = () => {
+      $('locErr').innerHTML = `
+        <span class="steps">
+          🔒 المتصفح مانع الموقع. اضغط على 🔒 جنب الرابط فوق واختار <b>سماح</b>، وبعدين ارجع للصفحة.
+        </span>`;
+      $('allowLoc').textContent = '🔄 جرب تاني';
+    };
+
+    // زرار الكود يظهر بس لو في مشكلة في الإذن
+    const addCodeBtn = () => {
+      if ($('useCode')) return;
+      const b = document.createElement('button');
+      b.id = 'useCode';
+      b.className = 'ghost';
+      b.textContent = '🔢 معنديش إذن؟ اكتب كود الدكتور';
+      b.onclick = async () => resolve(await codeScreen(ref));
+      $('locErr').after(b);
+    };
 
     const tryLocation = async () => {
       const btn = $('allowLoc');
@@ -229,25 +297,35 @@ function askLocation(s) {
           showMsg('📍', 'لما تروح المعهد تبقى تعرف تسجل الغياب 😉🫡');
           return resolve(null);
         }
-        resolve(pos);
+        resolve({ pos });
       } catch (e) {
         btn.disabled = false;
         btn.textContent = 'السماح بالموقع';
-        $('locErr').textContent = e && e.code === 1
-          ? 'المتصفح مانع الموقع لهذا الرابط. اضغط 🔒 أو ⓘ جنب العنوان فوق ← الأذونات ← الموقع ← سماح، وبعدين ارجع واضغط الزرار. لو مش لاقي الخيار، افتح الرابط في نافذة تصفح خفي'
-          : 'انت مش في المكان المحدد. لما تنزل المعهد تبقى تعرف تسجل 🫡';
+        if (e && e.code === 1) {
+          showDeniedSteps();
+          addCodeBtn(); // زرار الكود بيظهر بس لو الإذن هو المشكلة
+        } else {
+          $('locErr').textContent = 'مش قادرين نحدد مكانك. فعّل الـ GPS وجرب تاني';
+        }
       }
     };
 
     $('allowLoc').onclick = tryLocation;
-    const DENIED_MSG = 'المتصفح مانع الموقع لهذا الرابط. اضغط 🔒 أو ⓘ جنب العنوان فوق ← الأذونات ← الموقع ← سماح، وبعدين ارجع واضغط الزرار. لو مش لاقي الخيار، افتح الرابط في نافذة تصفح خفي';
 
-    // نكتشف حالة الإذن تلقائي: لو متاح نتحقق من الموقع على طول، ولو متقفل نوضح الخطوات
+    // نكتشف حالة الإذن تلقائي
     if (navigator.permissions && navigator.permissions.query) {
       navigator.permissions.query({ name: 'geolocation' }).then(st => {
         if (st.state === 'denied') {
-          $('locErr').textContent = DENIED_MSG;
-          $('allowLoc').textContent = '🔄 جرب تاني';
+          showDeniedSteps();
+          addCodeBtn();
+          // لو الطالب فتح الإعدادات وسمح، نكمّل لوحدنا من غير ما يضغط حاجة
+          st.onchange = () => { if (st.state === 'granted') tryLocation(); };
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState !== 'visible') return;
+            navigator.permissions.query({ name: 'geolocation' })
+              .then(n => { if (n.state === 'granted') tryLocation(); })
+              .catch(() => {});
+          });
         } else {
           if (st.state === 'granted') $('allowLoc').textContent = 'جاري التحقق من موقعك...';
           tryLocation();
@@ -282,9 +360,9 @@ async function runStudent(id, code) {
   // لو الرابط اتفتح من تطبيق (واتساب مثلاً) نقترح المتصفح العادي
   if (isInAppBrowser()) await showInAppScreen();
 
-  // شاشة إذن الموقع
-  const firstPos = await askLocation(s);
-  if (!firstPos) return;
+  const loc = await askLocation(s, ref);
+  if (!loc) return;
+  const noLoc = !!loc.noLoc;
 
   app.innerHTML = `
     <section class="card">
@@ -304,14 +382,9 @@ async function runStudent(id, code) {
 
     const btn = $('submit');
     btn.disabled = true;
-    btn.textContent = 'جاري التحقق من موقعك...';
+    btn.textContent = 'جاري التسجيل...';
 
     try {
-      const pos = await getPosition();
-      const d = distance(s.center.lat, s.center.lng, pos.coords.latitude, pos.coords.longitude);
-      if (d > s.radius) return showMsg('📍', 'لما تروح المعهد تبقى تعرف تسجل الغياب 😉🫡');
-
-      // المستند بيتسمى بالاسم، فلو الاسم اتسجل قبل كده نوقف
       const key = nameKey(name);
       if (!key) {
         btn.disabled = false;
@@ -319,19 +392,32 @@ async function runStudent(id, code) {
         return err.textContent = 'اكتب اسمك بالحروف';
       }
 
-      const attRef = ref.collection('attendees').doc(key);
-      if ((await attRef.get()).exists) return showMsg('😂', 'تم التسجيل قبل كده، ابقى قول لصحبك يحضر 😂');
+      // لو الطالب دخل بالكود، مش هنطلب موقعه
+      let lat = null, lng = null;
+      if (!noLoc) {
+        const pos = loc.pos || await getPosition();
+        const d = distance(s.center.lat, s.center.lng, pos.coords.latitude, pos.coords.longitude);
+        if (d > s.radius) return showMsg('📍', 'لما تروح المعهد تبقى تعرف تسجل الغياب 😉🫡');
+        lat = pos.coords.latitude;
+        lng = pos.coords.longitude;
+      }
 
-      await attRef.set({
+      // التكرار بيتشيك بحقل key (الاسم بعد التوحيد)، والـID بيتولد تلقائي
+      const dup = await ref.collection('attendees').where('key', '==', key).limit(1).get();
+      if (!dup.empty) return showMsg('😂', 'تم التسجيل قبل كده، ابقى قول لصحبك يحضر 😂');
+
+      await ref.collection('attendees').add({
         name,
-        lat: pos.coords.latitude,
-        lng: pos.coords.longitude,
+        key,
+        noLocation: noLoc,
+        status: noLoc ? 'pending' : 'accepted',
+        lat, lng,
         clientTime: Date.now(),
         time: firebase.firestore.FieldValue.serverTimestamp()
       });
       showMsg('🎉', 'تم تسجيل حضورك بنجاح');
     } catch (e) {
-      err.textContent = 'مش قادرين نحدد موقعك. فعّل الـ GPS وجرب تاني';
+      err.textContent = 'حصلت مشكلة، جرب تاني';
       btn.disabled = false;
       btn.textContent = '✅ سجّل حضوري';
     }
@@ -354,6 +440,9 @@ function runDoctor() {
   let expiresAt = 0, code = '', prevCode = '', nextAt = 0;
   let rotateTimer = null, tickTimer = null, unsub = null;
   let rows = [];
+
+  // الكود الرقمي (4 أرقام) للطلاب اللي عندهم مشكلة في الإذن
+  let numOn = false, numCur = '', numPrev = '', numNext = 0, numTimer = null;
 
   app.innerHTML = `
     <header class="greet">
@@ -389,6 +478,15 @@ function runDoctor() {
           <button id="copy" class="ghost">نسخ الرابط</button>
           <button id="wa" class="ghost">إرسال واتساب</button>
         </div>
+
+        <button id="numBtn" class="ghost">🔢 توليد كود للطلاب (لمن عنده مشكلة في الإذن)</button>
+        <div id="numBox" class="grid-c hidden">
+          <p class="sub center">الكود ده لمن عنده مشكلة في الإذن، ويتغير كل ${CODE_SECONDS} ثواني</p>
+          <div id="numShow" class="numbig">----</div>
+          <p class="sub center timer" id="numTimer"></p>
+          <button id="numStop" class="danger">إيقاف الكود</button>
+        </div>
+
         <div class="row">
           <button id="extend" class="ghost">➕ زوّد ${minutes} دقايق</button>
           <button id="stop" class="danger">⏹ إنهاء</button>
@@ -400,7 +498,7 @@ function runDoctor() {
       <div id="listBox" class="hidden grid-c" style="width:100%">
         <div class="scroll">
           <table>
-            <thead><tr><th>الاسم</th><th>الوقت</th></tr></thead>
+            <thead><tr><th>الاسم</th><th>الوقت</th><th></th></tr></thead>
             <tbody id="rows"></tbody>
           </table>
           <p id="empty" class="empty center">لسه مفيش حد سجّل</p>
@@ -443,30 +541,84 @@ function runDoctor() {
     if (now >= expiresAt) return expire();
     $('endTimer').textContent = fmt(expiresAt - now);
     $('timer').textContent = `الكيو آر بيتغير خلال ${Math.max(0, Math.ceil((nextAt - now) / 1000))} ثانية`;
+    if (numOn) $('numTimer').textContent = `الكود بيتغير خلال ${Math.max(0, Math.ceil((numNext - now) / 1000))} ثانية`;
+  }
+
+  // ==== الكود الرقمي ====
+  async function numRotate() {
+    if (!numOn || !sessionId) return;
+    numPrev = numCur;
+    numCur = randomDigits();
+    numNext = Date.now() + CODE_SECONDS * 1000;
+    $('numShow').textContent = numCur;
+    try {
+      await db.collection('sessions').doc(sessionId).update({ numOn: true, numCode: numCur, numPrev });
+    } catch (e) {}
+  }
+
+  async function numStart() {
+    numOn = true;
+    $('numBtn').classList.add('hidden');
+    $('numBox').classList.remove('hidden');
+    await numRotate();
+    clearInterval(numTimer);
+    numTimer = setInterval(numRotate, CODE_SECONDS * 1000);
+  }
+
+  async function numStop() {
+    numOn = false;
+    clearInterval(numTimer);
+    $('numBtn').classList.remove('hidden');
+    $('numBox').classList.add('hidden');
+    $('numShow').textContent = '----';
+    $('numTimer').textContent = '';
+    try {
+      if (sessionId) await db.collection('sessions').doc(sessionId).update({ numOn: false });
+    } catch (e) {}
   }
 
   function listen() {
     if (unsub) unsub();
     unsub = db.collection('sessions').doc(sessionId).collection('attendees')
       .onSnapshot(snap => {
-        rows = snap.docs.map(d => d.data()).sort((a, b) => b.clientTime - a.clientTime);
+        rows = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => b.clientTime - a.clientTime);
         renderRows();
       });
   }
 
   function renderRows() {
-    $('count').textContent = rows.length;
+    const accepted = rows.filter(a => a.status !== 'pending');
+    $('count').textContent = accepted.length;
     $('empty').classList.toggle('hidden', rows.length > 0);
     if ($('listBox').classList.contains('hidden')) return;
     const body = $('rows');
     body.replaceChildren();
     rows.forEach(a => {
       const tr = document.createElement('tr');
-      [a.name, new Date(a.clientTime).toLocaleTimeString('ar-EG')].forEach(v => {
-        const td = document.createElement('td');
-        td.textContent = v;
-        tr.appendChild(td);
-      });
+      const nameTd = document.createElement('td');
+      nameTd.textContent = a.name;
+      if (a.noLocation) {
+        const tag = document.createElement('span');
+        tag.className = 'tag';
+        tag.textContent = a.status === 'pending' ? ' (بدون موقع - معلّق)' : ' (بدون موقع)';
+        nameTd.appendChild(tag);
+      }
+      tr.appendChild(nameTd);
+
+      const timeTd = document.createElement('td');
+      timeTd.textContent = new Date(a.clientTime).toLocaleTimeString('ar-EG');
+      tr.appendChild(timeTd);
+
+      const actTd = document.createElement('td');
+      if (a.status === 'pending') {
+        const b = document.createElement('button');
+        b.className = 'ghost';
+        b.textContent = 'قبول';
+        b.onclick = () => db.collection('sessions').doc(sessionId)
+          .collection('attendees').doc(a.id).update({ status: 'accepted' });
+        actTd.appendChild(b);
+      }
+      tr.appendChild(actTd);
       body.appendChild(tr);
     });
   }
@@ -490,6 +642,7 @@ function runDoctor() {
     isActive = false;
     clearInterval(rotateTimer);
     clearInterval(tickTimer);
+    if (numOn) await numStop();
     try {
       await db.collection('sessions').doc(sessionId).update({ active: false });
     } catch (e) {}
@@ -504,6 +657,7 @@ function runDoctor() {
     await ref.set({
       center, radius, active: true,
       code, prevCode,
+      numOn: false,
       createdAt: Date.now(),
       expiresAt
     });
@@ -572,6 +726,8 @@ function runDoctor() {
 
   $('extend').onclick = extend;
   $('reopen').onclick = reopen;
+  $('numBtn').onclick = numStart;
+  $('numStop').onclick = numStop;
 
   $('newList').onclick = () => {
     if (!confirm('هيتفضي الكشف الحالي من الشاشة (البيانات محفوظة). متأكد؟')) return;
@@ -621,15 +777,16 @@ function runDoctor() {
 
     const d = document.createElement('div');
     d.className = 'pdate';
-    d.textContent = new Date().toLocaleDateString('ar-EG', { year: 'numeric', month: 'long', day: 'numeric' }) + ' — عدد الحاضرين: ' + rows.length;
+    const present = rows.filter(a => a.status !== 'pending');
+    d.textContent = new Date().toLocaleDateString('ar-EG', { year: 'numeric', month: 'long', day: 'numeric' }) + ' — عدد الحاضرين: ' + present.length;
     area.appendChild(d);
 
     const grid = document.createElement('div');
     grid.className = 'pgrid';
-    rows.forEach((a, i) => {
+    present.forEach((a, i) => {
       const item = document.createElement('div');
       item.className = 'pitem';
-      item.textContent = (i + 1) + '. ' + a.name;
+      item.textContent = (i + 1) + '. ' + a.name + (a.noLocation ? ' (بدون موقع)' : '');
       grid.appendChild(item);
     });
     area.appendChild(grid);
@@ -648,6 +805,8 @@ function runDoctor() {
       }
       expiresAt = s.expiresAt;
       listen();
+      // الكود الرقمي بيتقفل مع الريفرش، الدكتور يضغط توليد تاني
+      if (s.numOn) db.collection('sessions').doc(sessionId).update({ numOn: false }).catch(() => {});
       if (s.active && Date.now() < s.expiresAt) {
         code = s.code || ''; prevCode = s.prevCode || '';
         activate();
@@ -665,6 +824,12 @@ function runDoctor() {
 /* ================= تشغيل ================= */
 if (sid) runStudent(sid, scanCode);
 else runDoctor();
+</script>
+<script>
+// تسجيل الـ Service Worker عشان التطبيق يتثبت على الشاشة الرئيسية
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
 </script>
 </body>
 </html>
