@@ -142,6 +142,40 @@ function showMsg(icon, text, cls = '') {
   app.querySelector('.msg').textContent = text;
 }
 
+/* ================= شاشة إذن الموقع ================= */
+// بترجع الموقع لو الطالب جوه المعهد، وبترجع null ويظهر رسالة لو بره أو الإذن متقفل
+function askLocation(s) {
+  return new Promise(resolve => {
+    app.innerHTML = `
+      <section class="card center">
+        <div class="big">📍</div>
+        <h1>محتاجين الموقع</h1>
+        <p class="sub">عشان نتأكد إنك جوه المعهد ونسجل حضورك. الموقع بيتستخدم للتحقق بس.</p>
+        <button id="allowLoc">السماح بالموقع</button>
+        <p id="locErr" class="bad"></p>
+      </section>`;
+
+    $('allowLoc').onclick = async () => {
+      const btn = $('allowLoc');
+      btn.disabled = true;
+      btn.textContent = 'جاري التحقق...';
+      try {
+        const pos = await getPosition();
+        const d = distance(s.center.lat, s.center.lng, pos.coords.latitude, pos.coords.longitude);
+        if (d > s.radius) {
+          showMsg('📍', 'لما تروح المعهد تبقى تعرف تسجل الغياب 😉🫡');
+          return resolve(null);
+        }
+        resolve(pos);
+      } catch (e) {
+        btn.disabled = false;
+        btn.textContent = 'السماح بالموقع';
+        $('locErr').textContent = 'الموقع مش متاح. اسمح بالموقع من إعدادات المتصفح وفعّل الـ GPS، وبعدين جرب تاني';
+      }
+    };
+  });
+}
+
 /* ================= صفحة الطالب ================= */
 async function runStudent(id, code) {
   app.innerHTML = `<section class="card center"><p class="sub">جاري التحقق من الرابط...</p></section>`;
@@ -163,6 +197,10 @@ async function runStudent(id, code) {
   if (code && code !== s.code && code !== s.prevCode) {
     return showMsg('⏱️', 'الكود انتهى. امسح الكيو آر اللي على شاشة الدكتور تاني');
   }
+
+  // شاشة طلب الإذن (زي التطبيقات): الطالب يضغط الزرار والمتصفح يسأله
+  const firstPos = await askLocation(s);
+  if (!firstPos) return;
 
   app.innerHTML = `
     <section class="card">
