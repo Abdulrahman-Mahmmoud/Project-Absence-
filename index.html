@@ -26,7 +26,10 @@
   .ok { color: var(--ok); }
   .bad { color: var(--bad); }
   .count { font-size: 2.4rem; font-weight: 800; color: var(--accent); }
-  input[type=text], input[type=number], input {
+  .timer { color: var(--accent); font-variant-numeric: tabular-nums; }
+  .grid-c { display: grid; gap: 12px; justify-items: center; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; }
+  input {
     width: 100%; padding: 13px 14px; border-radius: 12px;
     border: 1px solid var(--line); background: var(--bg); color: var(--text);
     font: inherit; text-align: center;
@@ -41,9 +44,8 @@
   .ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
   .danger { background: var(--bad); color: #fff; }
   .hidden { display: none !important; }
-  .qr-wrap { background: #fff; border-radius: 18px; padding: 14px; width: min(300px, 80vw); justify-self: center; }
+  .qr-wrap { background: #fff; border-radius: 18px; padding: 14px; width: min(300px, 80vw); }
   .qr-wrap img { width: 100%; display: block; }
-  .timer { font-size: 1.1rem; font-variant-numeric: tabular-nums; color: var(--accent); }
   table { width: 100%; border-collapse: collapse; font-size: .92rem; }
   th, td { padding: 9px 6px; border-bottom: 1px solid var(--line); text-align: right; }
   th { color: var(--muted); font-weight: 600; }
@@ -75,8 +77,8 @@ const FIREBASE_CONFIG = {
 };
 const DOCTOR_PIN = "1234";     // غيّر الرقم ده
 const DEFAULT_RADIUS = 300;    // متر
-const DEFAULT_MINUTES = 15;    // مدة الجلسة بالدقايق
-const CODE_SECONDS = 10;       // الكيو آر بيتغير كل كام ثانية
+const LINK_MINUTES = 10;       // الرابط بيقفل بعد 10 دقايق بالظبط
+const CODE_SECONDS = 10;       // الكيو آر بيتغير كل 10 ثواني
 
 /* ============================================================ */
 
@@ -89,7 +91,7 @@ const params = new URLSearchParams(location.search);
 const sid = params.get('s');
 const scanCode = params.get('c');
 
-/* ---------- أدوات مساعدة ---------- */
+/* ---------- أدوات ---------- */
 function distance(lat1, lon1, lat2, lon2) {
   const R = 6371000, rad = d => d * Math.PI / 180;
   const dLat = rad(lat2 - lat1), dLon = rad(lon2 - lon1);
@@ -112,13 +114,12 @@ function randomCode() {
   return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 }
 
-// هاش SHA-256: بنخزن الهاش بس، ومش بنخزن الرقم القومي نفسه أبدًا
-async function hashNid(sessionId, nid) {
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionId + ':' + nid));
-  return Array.from(new Uint8Array(buf), x => x.toString(16).padStart(2, '0')).join('');
+function fmt(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return String(Math.floor(total / 60)).padStart(2, '0') + ':' + String(total % 60).padStart(2, '0');
 }
 
-// التحقق من صحة الرقم القومي المصري (14 رقم: القرن + تاريخ الميلاد + المحافظة + ...)
+// التحقق من الرقم القومي المصري
 function validEgyptianNid(n) {
   if (!/^\d{14}$/.test(n)) return false;
   const century = n[0];
@@ -129,8 +130,7 @@ function validEgyptianNid(n) {
   const gov = Number(n.slice(7, 9));
   const d = new Date(year, month - 1, day);
   if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return false;
-  const govOk = (gov >= 1 && gov <= 4) || (gov >= 11 && gov <= 19) || (gov >= 21 && gov <= 29) || (gov >= 31 && gov <= 35) || gov === 88;
-  return govOk;
+  return (gov >= 1 && gov <= 4) || (gov >= 11 && gov <= 19) || (gov >= 21 && gov <= 29) || (gov >= 31 && gov <= 35) || gov === 88;
 }
 
 function showMsg(icon, text, cls = '') {
@@ -144,7 +144,7 @@ function showMsg(icon, text, cls = '') {
 
 /* ================= صفحة الطالب ================= */
 async function runStudent(id, code) {
-  app.innerHTML = `<section class="card center"><p class="sub">جاري التحقق من الكود...</p></section>`;
+  app.innerHTML = `<section class="card center"><p class="sub">جاري التحقق من الرابط...</p></section>`;
   const ref = db.collection('sessions').doc(id);
 
   let s;
@@ -155,10 +155,11 @@ async function runStudent(id, code) {
     return showMsg('⚠️', 'مش قادرين نتصل بالسيرفر. اتأكد إن عندك نت وجرب تاني');
   }
 
-  if (!s || !s.active) return showMsg('🔒', 'الجلسة دي مش شغالة دلوقتي');
-  if (Date.now() > s.expiresAt) return showMsg('⌛', 'انتهى وقت تسجيل الحضور');
-  if (!code || (code !== s.code && code !== s.prevCode)) {
-    return showMsg('⏱️', 'الكود انتهى. امسح الكود اللي على شاشة الدكتور تاني');
+  if (!s || !s.active) return showMsg('🔒', 'الرابط ده مش شغال دلوقتي');
+  if (Date.now() > s.expiresAt) return showMsg('⌛', 'الرابط ده انتهى. اطلب من الدكتور رابط جديد');
+  // لو جاي من الكيو آر لازم الكود يكون لسه صالح
+  if (code && code !== s.code && code !== s.prevCode) {
+    return showMsg('⏱️', 'الكود انتهى. امسح الكيو آر اللي على شاشة الدكتور تاني');
   }
 
   app.innerHTML = `
@@ -228,67 +229,94 @@ function runDoctor() {
     return showMsg('🔒', 'الرقم السري غلط. حدّث الصفحة وجرب تاني');
   }
 
-  let center = null, unsub = null, rows = [];
+  let center = JSON.parse(localStorage.getItem('centerPos') || 'null');
   let sessionId = localStorage.getItem('activeSession');
-  let code = '', prevCode = '';
-  let rotateTimer = null, tickTimer = null, nextAt = 0;
+  let expiresAt = 0, code = '', prevCode = '', nextAt = 0;
+  let rotateTimer = null, tickTimer = null, unsub = null;
+  let rows = [];
 
   app.innerHTML = `
     <h1>لوحة الحضور</h1>
 
     <section id="setup" class="card">
       <button id="loc" class="ghost">📍 حدّد موقع المدرج</button>
-      <p id="locInfo" class="sub">لسه ما اتحددش الموقع</p>
+      <p id="locInfo" class="sub">${center ? 'الموقع محفوظ ✔' : 'لسه ما اتحددش الموقع'}</p>
       <input id="radius" type="number" value="${DEFAULT_RADIUS}" min="50" max="1000">
       <p class="sub center">نطاق المسافة بالمتر</p>
-      <input id="minutes" type="number" value="${DEFAULT_MINUTES}" min="1" max="120">
-      <p class="sub center">مدة الجلسة بالدقايق</p>
-      <button id="start" disabled>▶ ابدأ الحضور</button>
+      <button id="start" ${center ? '' : 'disabled'}>▶ ابدأ الحضور (رابط ${LINK_MINUTES} دقايق)</button>
     </section>
 
     <section id="live" class="card hidden">
-      <div class="qr-wrap"><img id="qr" alt="كود الحضور"></div>
-      <p class="timer center" id="timer">الكود بيتغير كل ${CODE_SECONDS} ثواني</p>
-      <p class="sub center">اطلب من الطلاب يمسحوا الكود من شاشتك</p>
-      <p class="center">عدد الحاضرين: <b class="count" id="count">0</b></p>
-      <div class="scroll">
-        <table>
-          <thead><tr><th>الاسم</th><th>الرقم القومي</th><th>الوقت</th></tr></thead>
-          <tbody id="rows"></tbody>
-        </table>
-        <p id="empty" class="empty center">لسه مفيش حد سجّل</p>
+      <div id="expiredBox" class="center hidden">
+        <p class="msg">الرابط ده انتهى أو اتقفل</p>
+        <button id="renew">🔁 إنشاء رابط جديد</button>
       </div>
-      <button id="export" class="ghost">⬇ تحميل كشف الحضور (Excel)</button>
-      <button id="stop" class="danger">⏹ إنهاء الجلسة</button>
+
+      <div id="activeBox" class="grid-c hidden">
+        <p class="sub center">الرابط والكيو آر بيقفلوا خلال <b class="timer" id="endTimer"></b></p>
+        <div class="qr-wrap"><img id="qr" alt="كود الحضور"></div>
+        <p class="sub center timer" id="timer"></p>
+        <input id="link" readonly>
+        <div class="row">
+          <button id="copy" class="ghost">نسخ الرابط</button>
+          <button id="wa" class="ghost">إرسال واتساب</button>
+        </div>
+      </div>
+
+      <p class="center">عدد الحاضرين: <b class="count" id="count">0</b></p>
+      <button id="showList" class="ghost">📋 عرض كشف الأسماء (يحتاج الرقم السري)</button>
+      <div id="listBox" class="hidden grid-c" style="width:100%">
+        <div class="scroll" style="width:100%">
+          <table>
+            <thead><tr><th>الاسم</th><th>الرقم القومي</th><th>الوقت</th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <p id="empty" class="empty center">لسه مفيش حد سجّل</p>
+        </div>
+        <button id="hideList" class="ghost">🙈 إخفاء الكشف</button>
+        <button id="export" class="ghost">⬇ تحميل كشف الحضور (Excel)</button>
+      </div>
+      <button id="stop" class="danger">⏹ إنهاء الرابط الحالي</button>
     </section>`;
 
+  const studentLink = () => `${location.origin}${location.pathname}?s=${sessionId}`;
+
+  function setView(state) {
+    // state: 'setup' | 'active' | 'expired'
+    $('setup').classList.toggle('hidden', state !== 'setup');
+    $('live').classList.toggle('hidden', state === 'setup');
+    $('activeBox').classList.toggle('hidden', state !== 'active');
+    $('expiredBox').classList.toggle('hidden', state !== 'expired');
+    $('stop').classList.toggle('hidden', state !== 'active');
+  }
+
   function drawQr() {
-    const link = `${location.origin}${location.pathname}?s=${sessionId}&c=${code}`;
-    $('qr').src = 'https://api.qrserver.com/v1/create-qr-code/?size=360x360&margin=10&data=' + encodeURIComponent(link);
+    const data = `${studentLink()}&c=${code}`;
+    $('qr').src = 'https://api.qrserver.com/v1/create-qr-code/?size=360x360&margin=10&data=' + encodeURIComponent(data);
+    $('link').value = studentLink();
   }
 
   async function rotate() {
-    if (!sessionId) return;
+    if (!sessionId || Date.now() >= expiresAt) return;
     prevCode = code;
     code = randomCode();
     nextAt = Date.now() + CODE_SECONDS * 1000;
-    await db.collection('sessions').doc(sessionId).update({ code, prevCode });
+    try {
+      await db.collection('sessions').doc(sessionId).update({ code, prevCode });
+    } catch (e) { /* لو النت وقع، الكود القديم بيفضل صالح لفترة */ }
     drawQr();
   }
 
-  function startRotating() {
+  function startTimers() {
     clearInterval(rotateTimer);
     clearInterval(tickTimer);
     rotateTimer = setInterval(rotate, CODE_SECONDS * 1000);
     tickTimer = setInterval(() => {
-      const left = Math.max(0, Math.ceil((nextAt - Date.now()) / 1000));
-      $('timer').textContent = `الكود بيتغير خلال ${left} ثانية`;
+      const now = Date.now();
+      if (now >= expiresAt) return expire();
+      $('endTimer').textContent = fmt(expiresAt - now);
+      $('timer').textContent = `الكيو آر بيتغير خلال ${Math.max(0, Math.ceil((nextAt - now) / 1000))} ثانية`;
     }, 500);
-  }
-
-  function showLive() {
-    $('setup').classList.add('hidden');
-    $('live').classList.remove('hidden');
   }
 
   function listen() {
@@ -303,6 +331,7 @@ function runDoctor() {
   function renderRows() {
     $('count').textContent = rows.length;
     $('empty').classList.toggle('hidden', rows.length > 0);
+    if ($('listBox').classList.contains('hidden')) return;
     const body = $('rows');
     body.replaceChildren();
     rows.forEach(a => {
@@ -316,17 +345,57 @@ function runDoctor() {
     });
   }
 
-  // لو الدكتور عمل ريفريش والجلسة لسه شغالة نكمّل
+  // بيقفل الرابط الحالي
+  async function expire() {
+    clearInterval(rotateTimer);
+    clearInterval(tickTimer);
+    if (sessionId) {
+      try { await db.collection('sessions').doc(sessionId).update({ active: false }); } catch (e) {}
+    }
+    localStorage.removeItem('activeSession');
+    setView('expired');
+  }
+
+  // بينشئ رابط جديد بعمر 10 دقايق
+  async function startSession() {
+    const radius = Math.min(1000, Math.max(50, Number($('radius').value) || DEFAULT_RADIUS));
+    const ref = db.collection('sessions').doc();
+    code = randomCode();
+    prevCode = '';
+    expiresAt = Date.now() + LINK_MINUTES * 60000;
+    nextAt = Date.now() + CODE_SECONDS * 1000;
+    await ref.set({
+      center, radius, active: true,
+      code, prevCode,
+      createdAt: Date.now(),
+      expiresAt
+    });
+    sessionId = ref.id;
+    localStorage.setItem('activeSession', sessionId);
+    rows = [];
+    renderRows();
+    setView('active');
+    listen();
+    drawQr();
+    startTimers();
+  }
+
+  // لو الدكتور عمل ريفريش
   if (sessionId) {
     db.collection('sessions').doc(sessionId).get().then(snap => {
       const s = snap.exists ? snap.data() : null;
-      if (s && s.active && Date.now() < s.expiresAt) {
+      if (!s) { localStorage.removeItem('activeSession'); sessionId = null; return; }
+      expiresAt = s.expiresAt;
+      listen();
+      if (s.active && Date.now() < s.expiresAt) {
         code = s.code || ''; prevCode = s.prevCode || '';
-        showLive(); listen(); drawQr(); startRotating();
+        setView('active');
+        drawQr();
         nextAt = Date.now() + CODE_SECONDS * 1000;
+        startTimers();
         rotate();
       } else {
-        localStorage.removeItem('activeSession');
+        expire();
       }
     });
   }
@@ -336,6 +405,7 @@ function runDoctor() {
     navigator.geolocation.getCurrentPosition(
       p => {
         center = { lat: p.coords.latitude, lng: p.coords.longitude };
+        localStorage.setItem('centerPos', JSON.stringify(center));
         $('locInfo').textContent = `تم تحديد الموقع ✔ (دقة ±${Math.round(p.coords.accuracy)} متر)`;
         $('locInfo').className = 'sub ok';
         $('start').disabled = false;
@@ -348,21 +418,22 @@ function runDoctor() {
     );
   };
 
-  $('start').onclick = async () => {
-    const radius = Math.min(1000, Math.max(50, Number($('radius').value) || DEFAULT_RADIUS));
-    const minutes = Math.min(120, Math.max(1, Number($('minutes').value) || DEFAULT_MINUTES));
-    const ref = db.collection('sessions').doc();
-    code = randomCode(); prevCode = '';
-    await ref.set({
-      center, radius, active: true,
-      code, prevCode,
-      createdAt: Date.now(),
-      expiresAt: Date.now() + minutes * 60000
-    });
-    sessionId = ref.id;
-    localStorage.setItem('activeSession', sessionId);
-    nextAt = Date.now() + CODE_SECONDS * 1000;
-    showLive(); listen(); drawQr(); startRotating();
+  $('start').onclick = startSession;
+
+  $('renew').onclick = () => {
+    if (center) startSession();
+    else setView('setup');
+  };
+
+  $('copy').onclick = async () => {
+    await navigator.clipboard.writeText($('link').value);
+    $('copy').textContent = 'تم النسخ ✔';
+    setTimeout(() => $('copy').textContent = 'نسخ الرابط', 1500);
+  };
+
+  $('wa').onclick = () => {
+    const text = `سجّل حضورك من الرابط ده (صالح ${LINK_MINUTES} دقايق):\n` + studentLink();
+    window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank');
   };
 
   $('export').onclick = () => {
@@ -376,15 +447,25 @@ function runDoctor() {
     a.click();
   };
 
-  $('stop').onclick = async () => {
-    if (!confirm('متأكد إنك عايز تنهي الجلسة؟ الكيو آر هيتقفل.')) return;
-    clearInterval(rotateTimer);
-    clearInterval(tickTimer);
-    if (unsub) unsub();
-    await db.collection('sessions').doc(sessionId).update({ active: false });
-    localStorage.removeItem('activeSession');
-    location.reload();
+  $('stop').onclick = () => {
+    if (!confirm('متأكد إنك عايز تقفل الرابط الحالي؟')) return;
+    expire();
   };
+
+  $('showList').onclick = () => {
+    if (prompt('ادخل الرقم السري عشان تشوف الكشف:') !== DOCTOR_PIN) return;
+    $('listBox').classList.remove('hidden');
+    $('showList').classList.add('hidden');
+    renderRows();
+  };
+
+  $('hideList').onclick = () => {
+    $('listBox').classList.add('hidden');
+    $('rows').replaceChildren();
+    $('showList').classList.remove('hidden');
+  };
+
+  if (!sessionId) setView('setup');
 }
 
 /* ================= تشغيل ================= */
