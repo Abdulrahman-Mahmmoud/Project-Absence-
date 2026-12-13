@@ -56,6 +56,7 @@
   th { color: var(--muted); font-weight: 600; }
   .scroll { overflow-x: auto; width: 100%; }
   .empty { color: var(--muted); padding: 14px 0; }
+  .btnlink { display: block; width: 100%; padding: 14px; border-radius: 12px; background: var(--accent); color: var(--accent-ink); font-weight: 700; text-decoration: none; text-align: center; }
 
   /* منطقة الطباعة (PDF) مخفية على الشاشة */
   #printArea { display: none; }
@@ -128,12 +129,16 @@ function distance(lat1, lon1, lat2, lon2) {
 }
 
 function getPosition() {
-  return new Promise((resolve, reject) => {
-    if (!navigator.geolocation) return reject(new Error('no-geo'));
-    navigator.geolocation.getCurrentPosition(resolve,
-      () => reject(new Error('denied')),
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+  const ask = opts => new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject({ code: 0 });
+    navigator.geolocation.getCurrentPosition(resolve, reject, opts);
   });
+  // أول محاولة بدقة عالية، ولو فشلت (غير الرفض) نجرب بدقة أقل
+  return ask({ enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
+    .catch(err => {
+      if (err.code === 1) throw err; // الإذن متقفل
+      return ask({ enableHighAccuracy: false, timeout: 20000, maximumAge: 60000 });
+    });
 }
 
 function randomCode() {
@@ -176,6 +181,30 @@ function showMsg(icon, text, cls = '') {
   app.querySelector('.msg').textContent = text;
 }
 
+/* ================= المتصفحات الداخلية (واتساب، فيسبوك...) ================= */
+// المتصفحات دي بتمنع الموقع أحيانًا، فبنوجّه الطالب يفتح الرابط في المتصفح العادي
+function isInAppBrowser() {
+  return /FBAN|FBAV|Instagram|WhatsApp|Telegram|Line\/|Snapchat|MicroMessenger/i.test(navigator.userAgent);
+}
+
+function showInAppScreen() {
+  return new Promise(resolve => {
+    const android = /Android/i.test(navigator.userAgent);
+    const intent = `intent://${location.host}${location.pathname}${location.search}#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(location.href)};end`;
+    app.innerHTML = `
+      <section class="card center">
+        <div class="big">🌐</div>
+        <h1>افتح الرابط في المتصفح</h1>
+        <p class="sub">التطبيق ده ممكن يمنع تحديد الموقع. ${android
+          ? 'اضغط الزرار تحت عشان يفتح في Chrome.'
+          : 'اضغط النقط الثلاثة ⋯ فوق واختار "فتح في Safari".'}</p>
+        ${android ? `<a class="btnlink" href="${intent}">🌐 فتح في Chrome</a>` : ''}
+        <button id="tryHere" class="ghost">جرب هنا على أي حال</button>
+      </section>`;
+    $('tryHere').onclick = () => resolve();
+  });
+}
+
 /* ================= شاشة إذن الموقع (للطالب) ================= */
 // بترجع الموقع لو الطالب جوه المعهد، وبترجع null لو بره
 function askLocation(s) {
@@ -189,7 +218,7 @@ function askLocation(s) {
         <p id="locErr" class="sub"></p>
       </section>`;
 
-    $('allowLoc').onclick = async () => {
+    const tryLocation = async () => {
       const btn = $('allowLoc');
       btn.disabled = true;
       btn.textContent = 'جاري التحقق...';
@@ -204,9 +233,14 @@ function askLocation(s) {
       } catch (e) {
         btn.disabled = false;
         btn.textContent = 'السماح بالموقع';
-        $('locErr').textContent = 'انت مش في المكان المحدد. لما تنزل المعهد تبقى تعرف تسجل 🫡';
+        $('locErr').textContent = e && e.code === 1
+          ? 'الموقع متقفل على المتصفح. افتح إعدادات الموقع للموقع ده واسمح بيه، وبعدين ارجع واضغط الزرار تاني'
+          : 'انت مش في المكان المحدد. لما تنزل المعهد تبقى تعرف تسجل 🫡';
       }
     };
+
+    $('allowLoc').onclick = tryLocation;
+    tryLocation(); // يطلب الإذن فورًا أول ما الصفحة تفتح
   });
 }
 
@@ -230,7 +264,10 @@ async function runStudent(id, code) {
     return showMsg('⏱️', 'الكود انتهى. امسح الكيو آر اللي على شاشة الدكتور تاني');
   }
 
-  // شاشة إذن الموقع أولاً
+  // لو الرابط اتفتح من تطبيق (واتساب مثلاً) نقترح المتصفح العادي
+  if (isInAppBrowser()) await showInAppScreen();
+
+  // شاشة إذن الموقع
   const firstPos = await askLocation(s);
   if (!firstPos) return;
 
