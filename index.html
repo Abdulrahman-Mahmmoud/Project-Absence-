@@ -87,6 +87,20 @@ const CODE_SECONDS = 10;       // الكيو آر بيتغير كل 10 ثوان�
 
 /* ============================================================ */
 
+// لو الملف اتفتح من الجهاز (مش من رابط الإنترنت) نوضح للمستخدم
+if (!/^https?:$/.test(location.protocol)) {
+  document.body.innerHTML = '<main style="max-width:520px;margin:40px auto;padding:22px;background:#161b22;border:1px solid #242b35;border-radius:16px;text-align:center;font-family:Tahoma,Arial,sans-serif;color:#ecebe6;line-height:1.9"><div style="font-size:3rem">🔗</div><p>افتح الصفحة من رابط GitHub Pages (https://...github.io/...)، مش من ملفات الموبايل</p></main>';
+  throw new Error('local file');
+}
+
+// أي خطأ في الكود بيظهر على الشاشة عشان نعرف المشكلة
+window.addEventListener('error', e => {
+  const d = document.createElement('div');
+  d.style.cssText = 'color:#ef6b5b;padding:12px;font-size:13px;direction:ltr;text-align:left;word-break:break-all';
+  d.textContent = 'Error: ' + e.message;
+  document.body.prepend(d);
+});
+
 firebase.initializeApp(FIREBASE_CONFIG);
 const db = firebase.firestore();
 
