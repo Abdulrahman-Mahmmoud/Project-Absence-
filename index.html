@@ -356,7 +356,7 @@ function runDoctor() {
 
   function setView(st) {
     // st: 'setup' | 'active' | 'expired'
-    $('setup').classList.toggle('hidden', st === 'setup');
+    $('setup').classList.toggle('hidden', st !== 'setup');
     $('live').classList.toggle('hidden', st === 'setup');
     $('activeBox').classList.toggle('hidden', st !== 'active');
     $('expiredBox').classList.toggle('hidden', st !== 'expired');
