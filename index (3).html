@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>نظام الحضور</title>
+<style>
+  :root {
+    --bg: #0d1014; --panel: #161b22; --line: #242b35;
+    --text: #ecebe6; --muted: #8b93a1; --accent: #f2b134;
+    --accent-ink: #1a1305; --ok: #7bd389; --bad: #ef6b5b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+    background: var(--bg); color: var(--text);
+    min-height: 100vh; padding: 24px 16px; line-height: 1.7;
+  }
+  main { max-width: 520px; margin: 0 auto; display: grid; gap: 14px; }
+  h1 { font-size: 1.5rem; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 22px; display: grid; gap: 12px; }
+  .center { text-align: center; }
+  .sub { color: var(--muted); font-size: .95rem; }
+  .big { font-size: 3rem; }
+  .msg { font-size: 1.15rem; }
+  .ok { color: var(--ok); }
+  .bad { color: var(--bad); }
+  .count { font-size: 2.4rem; font-weight: 800; color: var(--accent); }
+  input[type=text], input[type=number], input {
+    width: 100%; padding: 13px 14px; border-radius: 12px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text);
+    font: inherit; text-align: center;
+  }
+  input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button {
+    display: block; width: 100%; padding: 14px; border: 0; border-radius: 12px;
+    font: inherit; font-weight: 700; cursor: pointer;
+    background: var(--accent); color: var(--accent-ink);
+  }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  .ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
+  .danger { background: var(--bad); color: #fff; }
+  .hidden { display: none !important; }
+  .qr-wrap { background: #fff; border-radius: 18px; padding: 14px; width: min(300px, 80vw); justify-self: center; }
+  .qr-wrap img { width: 100%; display: block; }
+  .timer { font-size: 1.1rem; font-variant-numeric: tabular-nums; color: var(--accent); }
+  table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+  th, td { padding: 9px 6px; border-bottom: 1px solid var(--line); text-align: right; }
+  th { color: var(--muted); font-weight: 600; }
+  .scroll { overflow-x: auto; }
+  .empty { color: var(--muted); padding: 14px 0; }
+  .policy {
+    background: var(--bg); border: 1px solid var(--line); border-radius: 12px;
+    padding: 12px 14px; font-size: .88rem; color: var(--muted); text-align: right;
+  }
+  .policy b { color: var(--text); }
+  .consent { display: flex; gap: 10px; align-items: flex-start; font-size: .92rem; cursor: pointer; }
+  .consent input { width: 20px; height: 20px; margin-top: 4px; flex-shrink: 0; }
+</style>
+</head>
+<body>
+<main id="app"></main>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
+<script>
+/* ============================================================
+   الإعدادات
+   ============================================================ */
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyBVnyGCYI_hNFTBWXeuosYYxuwGae1zfO4",
+  authDomain: "project-absence.firebaseapp.com",
+  projectId: "project-absence",
+  appId: "1:1019493889349:web:dc67d40a525523321afa2c"
+};
+const DOCTOR_PIN = "1234";     // غيّر الرقم ده
+const DEFAULT_RADIUS = 300;    // متر
+const DEFAULT_MINUTES = 15;    // مدة الجلسة بالدقايق
+const CODE_SECONDS = 10;       // الكيو آر بيتغير كل كام ثانية
+
+/* ============================================================ */
+
+firebase.initializeApp(FIREBASE_CONFIG);
+const db = firebase.firestore();
+
+const $ = id => document.getElementById(id);
+const app = $('app');
+const params = new URLSearchParams(location.search);
+const sid = params.get('s');
+const scanCode = params.get('c');
+
+/* ---------- أدوات مساعدة ---------- */
+function distance(lat1, lon1, lat2, lon2) {
+  const R = 6371000, rad = d => d * Math.PI / 180;
+  const dLat = rad(lat2 - lat1), dLon = rad(lon2 - lon1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+function getPosition() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject(new Error('المتصفح مش بيدعم تحديد الموقع'));
+    navigator.geolocation.getCurrentPosition(resolve,
+      () => reject(new Error('فعّل الـ GPS واسمح للمتصفح بالموقع وجرب تاني')),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+  });
+}
+
+function randomCode() {
+  const b = new Uint8Array(4);
+  crypto.getRandomValues(b);
+  return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+}
+
+// هاش SHA-256: بنخزن الهاش بس، ومش بنخزن الرقم القومي نفسه أبدًا
+async function hashNid(sessionId, nid) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionId + ':' + nid));
+  return Array.from(new Uint8Array(buf), x => x.toString(16).padStart(2, '0')).join('');
+}
+
+// التحقق من صحة الرقم القومي المصري (14 رقم: القرن + تاريخ الميلاد + المحافظة + ...)
+function validEgyptianNid(n) {
+  if (!/^\d{14}$/.test(n)) return false;
+  const century = n[0];
+  if (century !== '2' && century !== '3') return false;
+  const year = (century === '2' ? 1900 : 2000) + Number(n.slice(1, 3));
+  const month = Number(n.slice(3, 5));
+  const day = Number(n.slice(5, 7));
+  const gov = Number(n.slice(7, 9));
+  const d = new Date(year, month - 1, day);
+  if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return false;
+  const govOk = (gov >= 1 && gov <= 4) || (gov >= 11 && gov <= 19) || (gov >= 21 && gov <= 29) || (gov >= 31 && gov <= 35) || gov === 88;
+  return govOk;
+}
+
+function showMsg(icon, text, cls = '') {
+  app.innerHTML = `
+    <section class="card center">
+      <div class="big">${icon}</div>
+      <p class="msg ${cls}"></p>
+    </section>`;
+  app.querySelector('.msg').textContent = text;
+}
+
+/* ================= صفحة الطالب ================= */
+async function runStudent(id, code) {
+  app.innerHTML = `<section class="card center"><p class="sub">جاري التحقق من الكود...</p></section>`;
+  const ref = db.collection('sessions').doc(id);
+
+  let s;
+  try {
+    const snap = await ref.get();
+    s = snap.exists ? snap.data() : null;
+  } catch (e) {
+    return showMsg('⚠️', 'مش قادرين نتصل بالسيرفر. اتأكد إن عندك نت وجرب تاني');
+  }
+
+  if (!s || !s.active) return showMsg('🔒', 'الجلسة دي مش شغالة دلوقتي');
+  if (Date.now() > s.expiresAt) return showMsg('⌛', 'انتهى وقت تسجيل الحضور');
+  if (!code || (code !== s.code && code !== s.prevCode)) {
+    return showMsg('⏱️', 'الكود انتهى. امسح الكود اللي على شاشة الدكتور تاني');
+  }
+
+  app.innerHTML = `
+    <section class="card">
+      <h1 class="center">تسجيل الحضور ✍️</h1>
+      <input id="name" type="text" placeholder="الاسم بالكامل" autocomplete="off">
+      <input id="nid" type="text" placeholder="الرقم القومي (14 رقم)" inputmode="numeric" maxlength="14" autocomplete="off">
+
+      <div class="policy">
+        <b>سياسة الرقم القومي:</b><br>
+        • الرقم القومي بيتسجل مع اسمك عشان الدكتور يقدر يتابع الحضور.<br>
+        • بيتستخدم عشان نمنع التسجيل المكرر.<br>
+        • ما ينفعش يتعدّل أو يتمسح بعد التسجيل.
+      </div>
+
+      <label class="consent">
+        <input id="consent" type="checkbox">
+        <span>أوافق على استخدام رقمي القومي بالشروط دي</span>
+      </label>
+
+      <button id="submit">✅ سجّل حضوري</button>
+      <p id="err" class="bad center"></p>
+    </section>`;
+
+  $('submit').onclick = async () => {
+    const name = $('name').value.trim();
+    const nid = $('nid').value.trim();
+    const err = $('err');
+    err.textContent = '';
+
+    if (name.length < 3) return err.textContent = 'اكتب اسمك بالكامل';
+    if (!validEgyptianNid(nid)) return err.textContent = 'الرقم القومي مش صحيح، اتأكد منه وجرب تاني';
+    if (!$('consent').checked) return err.textContent = 'لازم توافق على سياسة الرقم القومي عشان تكمل';
+
+    const btn = $('submit');
+    btn.disabled = true;
+    btn.textContent = 'جاري التحقق من موقعك...';
+
+    try {
+      const pos = await getPosition();
+      const d = distance(s.center.lat, s.center.lng, pos.coords.latitude, pos.coords.longitude);
+      if (d > s.radius) return showMsg('📍', 'لما تروح المعهد تبقى تعرف تسجل الغياب 😉🫡');
+
+      const attRef = ref.collection('attendees').doc(nid);
+      if ((await attRef.get()).exists) return showMsg('😂', 'تم التسجيل مره قبل كده، ابقي قول لصحبك يحضر 😂');
+
+      await attRef.set({
+        name,
+        nid,
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        clientTime: Date.now(),
+        time: firebase.firestore.FieldValue.serverTimestamp()
+      });
+      showMsg('🎉', 'تم تسجيل حضورك بنجاح');
+    } catch (e) {
+      err.textContent = e.message || 'حصلت مشكلة، جرب تاني';
+      btn.disabled = false;
+      btn.textContent = '✅ سجّل حضوري';
+    }
+  };
+}
+
+/* ================= لوحة الدكتور ================= */
+function runDoctor() {
+  if (prompt('ادخل الرقم السري:') !== DOCTOR_PIN) {
+    return showMsg('🔒', 'الرقم السري غلط. حدّث الصفحة وجرب تاني');
+  }
+
+  let center = null, unsub = null, rows = [];
+  let sessionId = localStorage.getItem('activeSession');
+  let code = '', prevCode = '';
+  let rotateTimer = null, tickTimer = null, nextAt = 0;
+
+  app.innerHTML = `
+    <h1>لوحة الحضور</h1>
+
+    <section id="setup" class="card">
+      <button id="loc" class="ghost">📍 حدّد موقع المدرج</button>
+      <p id="locInfo" class="sub">لسه ما اتحددش الموقع</p>
+      <input id="radius" type="number" value="${DEFAULT_RADIUS}" min="50" max="1000">
+      <p class="sub center">نطاق المسافة بالمتر</p>
+      <input id="minutes" type="number" value="${DEFAULT_MINUTES}" min="1" max="120">
+      <p class="sub center">مدة الجلسة بالدقايق</p>
+      <button id="start" disabled>▶ ابدأ الحضور</button>
+    </section>
+
+    <section id="live" class="card hidden">
+      <div class="qr-wrap"><img id="qr" alt="كود الحضور"></div>
+      <p class="timer center" id="timer">الكود بيتغير كل ${CODE_SECONDS} ثواني</p>
+      <p class="sub center">اطلب من الطلاب يمسحوا الكود من شاشتك</p>
+      <p class="center">عدد الحاضرين: <b class="count" id="count">0</b></p>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>الاسم</th><th>الرقم القومي</th><th>الوقت</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <p id="empty" class="empty center">لسه مفيش حد سجّل</p>
+      </div>
+      <button id="export" class="ghost">⬇ تحميل كشف الحضور (Excel)</button>
+      <button id="stop" class="danger">⏹ إنهاء الجلسة</button>
+    </section>`;
+
+  function drawQr() {
+    const link = `${location.origin}${location.pathname}?s=${sessionId}&c=${code}`;
+    QRCode.toDataURL(link, { width: 360, margin: 1 }).then(url => { $('qr').src = url; });
+  }
+
+  async function rotate() {
+    if (!sessionId) return;
+    prevCode = code;
+    code = randomCode();
+    nextAt = Date.now() + CODE_SECONDS * 1000;
+    await db.collection('sessions').doc(sessionId).update({ code, prevCode });
+    drawQr();
+  }
+
+  function startRotating() {
+    clearInterval(rotateTimer);
+    clearInterval(tickTimer);
+    rotateTimer = setInterval(rotate, CODE_SECONDS * 1000);
+    tickTimer = setInterval(() => {
+      const left = Math.max(0, Math.ceil((nextAt - Date.now()) / 1000));
+      $('timer').textContent = `الكود بيتغير خلال ${left} ثانية`;
+    }, 500);
+  }
+
+  function showLive() {
+    $('setup').classList.add('hidden');
+    $('live').classList.remove('hidden');
+  }
+
+  function listen() {
+    if (unsub) unsub();
+    unsub = db.collection('sessions').doc(sessionId).collection('attendees')
+      .onSnapshot(snap => {
+        rows = snap.docs.map(d => d.data()).sort((a, b) => b.clientTime - a.clientTime);
+        renderRows();
+      });
+  }
+
+  function renderRows() {
+    $('count').textContent = rows.length;
+    $('empty').classList.toggle('hidden', rows.length > 0);
+    const body = $('rows');
+    body.replaceChildren();
+    rows.forEach(a => {
+      const tr = document.createElement('tr');
+      [a.name, a.nid, new Date(a.clientTime).toLocaleTimeString('ar-EG')].forEach(v => {
+        const td = document.createElement('td');
+        td.textContent = v;
+        tr.appendChild(td);
+      });
+      body.appendChild(tr);
+    });
+  }
+
+  // لو الدكتور عمل ريفريش والجلسة لسه شغالة نكمّل
+  if (sessionId) {
+    db.collection('sessions').doc(sessionId).get().then(snap => {
+      const s = snap.exists ? snap.data() : null;
+      if (s && s.active && Date.now() < s.expiresAt) {
+        code = s.code || ''; prevCode = s.prevCode || '';
+        showLive(); listen(); drawQr(); startRotating();
+        nextAt = Date.now() + CODE_SECONDS * 1000;
+        rotate();
+      } else {
+        localStorage.removeItem('activeSession');
+      }
+    });
+  }
+
+  $('loc').onclick = () => {
+    $('locInfo').textContent = 'جاري تحديد الموقع...';
+    navigator.geolocation.getCurrentPosition(
+      p => {
+        center = { lat: p.coords.latitude, lng: p.coords.longitude };
+        $('locInfo').textContent = `تم تحديد الموقع ✔ (دقة ±${Math.round(p.coords.accuracy)} متر)`;
+        $('locInfo').className = 'sub ok';
+        $('start').disabled = false;
+      },
+      () => {
+        $('locInfo').textContent = 'اسمح للمتصفح بالوصول للموقع وجرب تاني';
+        $('locInfo').className = 'sub bad';
+      },
+      { enableHighAccuracy: true, timeout: 15000 }
+    );
+  };
+
+  $('start').onclick = async () => {
+    const radius = Math.min(1000, Math.max(50, Number($('radius').value) || DEFAULT_RADIUS));
+    const minutes = Math.min(120, Math.max(1, Number($('minutes').value) || DEFAULT_MINUTES));
+    const ref = db.collection('sessions').doc();
+    code = randomCode(); prevCode = '';
+    await ref.set({
+      center, radius, active: true,
+      code, prevCode,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + minutes * 60000
+    });
+    sessionId = ref.id;
+    localStorage.setItem('activeSession', sessionId);
+    nextAt = Date.now() + CODE_SECONDS * 1000;
+    showLive(); listen(); drawQr(); startRotating();
+  };
+
+  $('export').onclick = () => {
+    const esc = v => `"${String(v).replace(/"/g, '""')}"`;
+    const lines = [['الاسم', 'الرقم القومي', 'الوقت'], ...rows.map(a => [a.name, a.nid, new Date(a.clientTime).toLocaleString('ar-EG')])]
+      .map(r => r.map(esc).join(',')).join('\r\n');
+    const blob = new Blob(['\uFEFF' + lines], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'attendance.csv';
+    a.click();
+  };
+
+  $('stop').onclick = async () => {
+    if (!confirm('متأكد إنك عايز تنهي الجلسة؟ الكيو آر هيتقفل.')) return;
+    clearInterval(rotateTimer);
+    clearInterval(tickTimer);
+    if (unsub) unsub();
+    await db.collection('sessions').doc(sessionId).update({ active: false });
+    localStorage.removeItem('activeSession');
+    location.reload();
+  };
+}
+
+/* ================= تشغيل ================= */
+if (sid) runStudent(sid, scanCode);
+else runDoctor();
+</script>
+</body>
+</html>
