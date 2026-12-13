@@ -56,17 +56,26 @@
   th { color: var(--muted); font-weight: 600; }
   .scroll { overflow-x: auto; width: 100%; }
   .empty { color: var(--muted); padding: 14px 0; }
-  .policy {
-    background: var(--bg); border: 1px solid var(--line); border-radius: 12px;
-    padding: 12px 14px; font-size: .88rem; color: var(--muted); text-align: right;
+
+  /* منطقة الطباعة (PDF) مخفية على الشاشة */
+  #printArea { display: none; }
+
+  @media print {
+    body * { visibility: hidden; }
+    #printArea, #printArea * { visibility: visible; }
+    #printArea { display: block; position: absolute; top: 0; left: 0; right: 0; color: #000; background: #fff; }
+    body { background: #fff; padding: 0; }
+    @page { size: A4; margin: 15mm; }
   }
-  .policy b { color: var(--text); }
-  .consent { display: flex; gap: 10px; align-items: flex-start; font-size: .92rem; cursor: pointer; }
-  .consent input { width: 20px; height: 20px; margin-top: 4px; flex-shrink: 0; }
+  #printArea h2 { font-size: 20px; text-align: center; margin-bottom: 4px; }
+  #printArea .pdate { font-size: 12px; text-align: center; color: #555; margin-bottom: 14px; }
+  #printArea .pgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; }
+  #printArea .pitem { font-size: 14px; padding: 7px 4px; border-bottom: 1px solid #ccc; break-inside: avoid; }
 </style>
 </head>
 <body>
 <main id="app"></main>
+<div id="printArea"></div>
 
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
@@ -82,7 +91,7 @@ const FIREBASE_CONFIG = {
 };
 const DOCTOR_PIN = "1234";     // غيّر الرقم ده
 const DEFAULT_RADIUS = 300;    // متر
-const DEFAULT_MINUTES = 10;    // مدة الرابط بالدقايق (تقدر تغيرها من اللوحة)
+const DEFAULT_MINUTES = 10;    // مدة الرابط بالدقايق
 const CODE_SECONDS = 10;       // الكيو آر بيتغير كل 10 ثواني
 
 /* ============================================================ */
@@ -93,7 +102,7 @@ if (!/^https?:$/.test(location.protocol)) {
   throw new Error('local file');
 }
 
-// أي خطأ في الكود بيظهر على الشاشة عشان نعرف المشكلة
+// أي خطأ في الكود بيظهر على الشاشة
 window.addEventListener('error', e => {
   const d = document.createElement('div');
   d.style.cssText = 'color:#ef6b5b;padding:12px;font-size:13px;direction:ltr;text-align:left;word-break:break-all';
@@ -138,18 +147,24 @@ function fmt(ms) {
   return String(Math.floor(total / 60)).padStart(2, '0') + ':' + String(total % 60).padStart(2, '0');
 }
 
-// التحقق من الرقم القومي المصري
-function validEgyptianNid(n) {
-  if (!/^\d{14}$/.test(n)) return false;
-  const century = n[0];
-  if (century !== '2' && century !== '3') return false;
-  const year = (century === '2' ? 1900 : 2000) + Number(n.slice(1, 3));
-  const month = Number(n.slice(3, 5));
-  const day = Number(n.slice(5, 7));
-  const gov = Number(n.slice(7, 9));
-  const d = new Date(year, month - 1, day);
-  if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return false;
-  return (gov >= 1 && gov <= 4) || (gov >= 11 && gov <= 19) || (gov >= 21 && gov <= 29) || (gov >= 31 && gov <= 35) || gov === 88;
+// تنظيف الاسم: مسافات زيادة تتشال، ومفيش / عشان اسم المستند
+function cleanName(n) {
+  return n.replace(/\s+/g, ' ').trim();
+}
+
+// مفتاح الاسم للتحقق من التكرار: بيوحّد الهمزات والتاء المربوطة والياء والتشكيل
+// عشان "أحمد" و"احمد" و"أحمد  " يتعتبروا نفس الاسم
+function nameKey(n) {
+  return n
+    .replace(/[\u064B-\u065F\u0670]/g, '')   // التشكيل
+    .replace(/\u0640/g, '')                  // التطويل ـ
+    .replace(/[إأآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[^\u0621-\u064Aa-zA-Z\s]/g, '') // أي حاجة مش حروف
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
 }
 
 function showMsg(icon, text, cls = '') {
@@ -222,34 +237,18 @@ async function runStudent(id, code) {
   app.innerHTML = `
     <section class="card">
       <h1 class="center">تسجيل الحضور ✍️</h1>
+      <p class="sub center">اكتب اسمك بالكامل عشان نسجل حضورك</p>
       <input id="name" type="text" placeholder="الاسم بالكامل" autocomplete="off">
-      <input id="nid" type="text" placeholder="الرقم القومي (14 رقم)" inputmode="numeric" maxlength="14" autocomplete="off">
-
-      <div class="policy">
-        <b>سياسة الرقم القومي:</b><br>
-        • الرقم القومي بيتسجل مع اسمك عشان الدكتور يقدر يتابع الحضور.<br>
-        • بيتستخدم عشان نمنع التسجيل المكرر.<br>
-        • ما ينفعش يتعدّل أو يتمسح بعد التسجيل.
-      </div>
-
-      <label class="consent">
-        <input id="consent" type="checkbox">
-        <span>أوافق على استخدام رقمي القومي بالشروط دي</span>
-      </label>
-
       <button id="submit">✅ سجّل حضوري</button>
       <p id="err" class="bad center"></p>
     </section>`;
 
   $('submit').onclick = async () => {
-    const name = $('name').value.trim();
-    const nid = $('nid').value.trim();
+    const name = cleanName($('name').value);
     const err = $('err');
     err.textContent = '';
 
     if (name.length < 3) return err.textContent = 'اكتب اسمك بالكامل';
-    if (!validEgyptianNid(nid)) return err.textContent = 'الرقم القومي مش صحيح، اتأكد منه وجرب تاني';
-    if (!$('consent').checked) return err.textContent = 'لازم توافق على سياسة الرقم القومي عشان تكمل';
 
     const btn = $('submit');
     btn.disabled = true;
@@ -260,12 +259,19 @@ async function runStudent(id, code) {
       const d = distance(s.center.lat, s.center.lng, pos.coords.latitude, pos.coords.longitude);
       if (d > s.radius) return showMsg('📍', 'لما تروح المعهد تبقى تعرف تسجل الغياب 😉🫡');
 
-      const attRef = ref.collection('attendees').doc(nid);
-      if ((await attRef.get()).exists) return showMsg('😂', 'تم التسجيل مره قبل كده، ابقي قول لصحبك يحضر 😂');
+      // المستند بيتسمى بالاسم، فلو الاسم اتسجل قبل كده نوقف
+      const key = nameKey(name);
+      if (!key) {
+        btn.disabled = false;
+        btn.textContent = '✅ سجّل حضوري';
+        return err.textContent = 'اكتب اسمك بالحروف';
+      }
+
+      const attRef = ref.collection('attendees').doc(key);
+      if ((await attRef.get()).exists) return showMsg('😂', 'تم التسجيل قبل كده، ابقى قول لصحبك يحضر 😂');
 
       await attRef.set({
         name,
-        nid,
         lat: pos.coords.latitude,
         lng: pos.coords.longitude,
         clientTime: Date.now(),
@@ -342,13 +348,13 @@ function runDoctor() {
       <div id="listBox" class="hidden grid-c" style="width:100%">
         <div class="scroll">
           <table>
-            <thead><tr><th>الاسم</th><th>الرقم القومي</th><th>الوقت</th></tr></thead>
+            <thead><tr><th>الاسم</th><th>الوقت</th></tr></thead>
             <tbody id="rows"></tbody>
           </table>
           <p id="empty" class="empty center">لسه مفيش حد سجّل</p>
         </div>
         <button id="hideList" class="ghost">🙈 إخفاء الكشف</button>
-        <button id="export" class="ghost">⬇ تحميل كشف الحضور (Excel)</button>
+        <button id="export" class="ghost">🖨️ تحميل الكشف PDF</button>
       </div>
     </section>`;
 
@@ -404,7 +410,7 @@ function runDoctor() {
     body.replaceChildren();
     rows.forEach(a => {
       const tr = document.createElement('tr');
-      [a.name, a.nid, new Date(a.clientTime).toLocaleTimeString('ar-EG')].forEach(v => {
+      [a.name, new Date(a.clientTime).toLocaleTimeString('ar-EG')].forEach(v => {
         const td = document.createElement('td');
         td.textContent = v;
         tr.appendChild(td);
@@ -438,7 +444,7 @@ function runDoctor() {
     setView('expired');
   }
 
-  // أول مرة: جلسة جديدة بنفس الرابط كمان لو اتفتح تاني
+  // جلسة جديدة (رابط جديد)
   async function createSession() {
     const ref = db.collection('sessions').doc();
     code = randomCode(); prevCode = '';
@@ -552,15 +558,31 @@ function runDoctor() {
     $('showList').classList.remove('hidden');
   };
 
+  // PDF: بيفتح نافذة الطباعة، واختار "حفظ كـ PDF"، والأسماء على عمودين
   $('export').onclick = () => {
-    const esc = v => `"${String(v).replace(/"/g, '""')}"`;
-    const lines = [['الاسم', 'الرقم القومي', 'الوقت'], ...rows.map(a => [a.name, a.nid, new Date(a.clientTime).toLocaleString('ar-EG')])]
-      .map(r => r.map(esc).join(',')).join('\r\n');
-    const blob = new Blob(['\uFEFF' + lines], { type: 'text/csv;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'attendance.csv';
-    a.click();
+    const area = $('printArea');
+    area.replaceChildren();
+
+    const h = document.createElement('h2');
+    h.textContent = 'كشف الحضور';
+    area.appendChild(h);
+
+    const d = document.createElement('div');
+    d.className = 'pdate';
+    d.textContent = new Date().toLocaleDateString('ar-EG', { year: 'numeric', month: 'long', day: 'numeric' }) + ' — عدد الحاضرين: ' + rows.length;
+    area.appendChild(d);
+
+    const grid = document.createElement('div');
+    grid.className = 'pgrid';
+    rows.forEach((a, i) => {
+      const item = document.createElement('div');
+      item.className = 'pitem';
+      item.textContent = (i + 1) + '. ' + a.name;
+      grid.appendChild(item);
+    });
+    area.appendChild(grid);
+
+    window.print();
   };
 
   // ==== الحفظ: لو الدكتور عمل ريفريش نكمّل من نفس المكان ====
