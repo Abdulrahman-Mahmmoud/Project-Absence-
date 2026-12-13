@@ -234,13 +234,28 @@ function askLocation(s) {
         btn.disabled = false;
         btn.textContent = 'السماح بالموقع';
         $('locErr').textContent = e && e.code === 1
-          ? 'الموقع متقفل على المتصفح. افتح إعدادات الموقع للموقع ده واسمح بيه، وبعدين ارجع واضغط الزرار تاني'
+          ? 'المتصفح مانع الموقع لهذا الرابط. اضغط 🔒 أو ⓘ جنب العنوان فوق ← الأذونات ← الموقع ← سماح، وبعدين ارجع واضغط الزرار. لو مش لاقي الخيار، افتح الرابط في نافذة تصفح خفي'
           : 'انت مش في المكان المحدد. لما تنزل المعهد تبقى تعرف تسجل 🫡';
       }
     };
 
     $('allowLoc').onclick = tryLocation;
-    tryLocation(); // يطلب الإذن فورًا أول ما الصفحة تفتح
+    const DENIED_MSG = 'المتصفح مانع الموقع لهذا الرابط. اضغط 🔒 أو ⓘ جنب العنوان فوق ← الأذونات ← الموقع ← سماح، وبعدين ارجع واضغط الزرار. لو مش لاقي الخيار، افتح الرابط في نافذة تصفح خفي';
+
+    // نكتشف حالة الإذن تلقائي: لو متاح نتحقق من الموقع على طول، ولو متقفل نوضح الخطوات
+    if (navigator.permissions && navigator.permissions.query) {
+      navigator.permissions.query({ name: 'geolocation' }).then(st => {
+        if (st.state === 'denied') {
+          $('locErr').textContent = DENIED_MSG;
+          $('allowLoc').textContent = '🔄 جرب تاني';
+        } else {
+          if (st.state === 'granted') $('allowLoc').textContent = 'جاري التحقق من موقعك...';
+          tryLocation();
+        }
+      }).catch(() => tryLocation());
+    } else {
+      tryLocation();
+    }
   });
 }
 
